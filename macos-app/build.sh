@@ -48,4 +48,6 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 EOF
 
 codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+defaults read com.favbus.colab-llm "NSStatusItem Preferred Position Item-0" >/dev/null 2>&1 || \
+    defaults write com.favbus.colab-llm "NSStatusItem Preferred Position Item-0" -float 350
 echo "✓ built ${APP_BUNDLE}"

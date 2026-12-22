@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ParsedInput: Equatable {
     let family: String
+    let providerID: String
     let displayName: String
     let apiBase: String
     let host: String
@@ -56,6 +57,12 @@ func shellQuote(_ s: String) -> String {
     "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
+func normalizeSingleLine(_ raw: String) -> String {
+    raw.components(separatedBy: .whitespacesAndNewlines)
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
+}
+
 func detectLocalProxy() -> String {
     for port in [7897, 7890, 10808, 1087] {
         var addr = sockaddr_in()
@@ -82,7 +89,7 @@ func detectLocalProxy() -> String {
 }
 
 func parseConnectInput(_ raw: String) -> ParsedInput? {
-    let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let text = normalizeSingleLine(raw)
     guard !text.isEmpty else { return nil }
 
     func firstMatch(_ pattern: String) -> String? {
@@ -111,6 +118,7 @@ func parseConnectInput(_ raw: String) -> ParsedInput? {
     let lower = text.lowercased()
     let isQwen = apiKey.hasPrefix("sk-qwen4-") || lower.contains("qwen4")
     let family = isQwen ? "qwen4-35b" : "deepseek-1214"
+    let providerID = isQwen ? "colab-qwen4" : "colab-deepseek"
     let displayName = isQwen ? "Qwen4-35B" : "DeepSeek-1214"
     let prefix = String(apiKey.prefix(10))
     let suffix = String(apiKey.suffix(4))
@@ -118,6 +126,7 @@ func parseConnectInput(_ raw: String) -> ParsedInput? {
 
     return ParsedInput(
         family: family,
+        providerID: providerID,
         displayName: displayName,
         apiBase: apiBase,
         host: host,
@@ -134,6 +143,7 @@ final class AppState: ObservableObject {
     @Published var isStopping: Bool = false
     @Published var statusMessage: String = ""
     @Published var statusIsError: Bool = false
+    @Published var needsCodexRestart: Bool = false
     @Published var sessions: [String] = []
     @Published var sessionError: String = ""
     @Published var providers: [ProviderRow] = []
@@ -144,6 +154,7 @@ final class AppState: ObservableObject {
     private let homeDir = FileManager.default.homeDirectoryForCurrentUser.path
     private let launchAgentURL: URL
     private var lastClipboardSeen: String = ""
+    private var pollTimer: Timer?
     var onSessionCountChanged: ((Int) -> Void)?
 
     init() {
@@ -166,15 +177,17 @@ final class AppState: ObservableObject {
 
     func pasteFromClipboard() {
         if let str = NSPasteboard.general.string(forType: .string) {
-            inputText = str.trimmingCharacters(in: .whitespacesAndNewlines)
-            lastClipboardSeen = inputText
+            let clean = normalizeSingleLine(str)
+            inputText = clean
+            lastClipboardSeen = clean
         }
     }
 
     private func checkClipboardForAutoFill() {
         guard !isConnecting,
-              let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !clip.isEmpty,
+              let raw = NSPasteboard.general.string(forType: .string) else { return }
+        let clip = normalizeSingleLine(raw)
+        guard !clip.isEmpty,
               clip != lastClipboardSeen,
               let parsed = parseConnectInput(clip),
               parsed.host.hasSuffix(".trycloudflare.com") else { return }
@@ -215,12 +228,29 @@ final class AppState: ObservableObject {
         sessions = foundSessions
         sessionError = err
         onSessionCountChanged?(foundSessions.count)
+        updatePollTimer(active: !foundSessions.isEmpty)
+    }
+
+    private func updatePollTimer(active: Bool) {
+        if active {
+            guard pollTimer == nil else { return }
+            pollTimer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    await self?.refreshAll()
+                }
+            }
+        } else {
+            pollTimer?.invalidate()
+            pollTimer = nil
+        }
     }
 
     func connect() async {
         guard let parsed = parsed, !isConnecting else { return }
+        let prevModelID = providers.first(where: { $0.id == parsed.providerID })?.modelID
         isConnecting = true
-        statusMessage = "正在接入 \(parsed.displayName) 并同步 Magpie / Codex…"
+        needsCodexRestart = false
+        statusMessage = "正在接入 \(parsed.displayName) 并同步配置…"
         statusIsError = false
 
         let scriptPath = "\(repoDir)/\(parsed.family)/connect.sh"
@@ -231,18 +261,33 @@ final class AppState: ObservableObject {
         if res.code == 0 {
             let lines = res.output.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
             if let chatLine = lines.last(where: { $0.contains("✓ chat") }) {
-                statusMessage = chatLine.replacingOccurrences(of: "  ", with: " ")
+                statusMessage = chatLine.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             } else {
-                statusMessage = "✓ 已接入 \(parsed.displayName)"
+                statusMessage = "✓ 已接通 \(parsed.displayName)"
             }
             statusIsError = false
             inputText = ""
             await refreshAll()
+            let newModelID = providers.first(where: { $0.id == parsed.providerID })?.modelID
+            let codexRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").isEmpty
+            needsCodexRestart = codexRunning && prevModelID != nil && newModelID != nil && prevModelID != newModelID
         } else {
             let tail = res.output.components(separatedBy: .newlines).suffix(3).joined(separator: " ")
             statusMessage = tail.isEmpty ? "接入失败（退出码 \(res.code)）" : tail
             statusIsError = true
         }
+    }
+
+    func restartCodex() async {
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex") {
+            app.terminate()
+        }
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex") {
+            let cfg = NSWorkspace.OpenConfiguration()
+            _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: cfg)
+        }
+        needsCodexRestart = false
     }
 
     func stopSession(_ sid: String) async {
@@ -291,7 +336,7 @@ final class AppState: ObservableObject {
         let prefix = proxy.isEmpty ? "" : "HTTPS_PROXY=\(shellQuote(proxy)) "
         let res = await runShell("\(prefix)\(shellQuote("\(homeDir)/.local/bin/colab")) sessions")
         guard res.code == 0 else {
-            return ([], "无法查询 Colab 会话")
+            return ([], "无法查询 Colab 会话（检查代理或网络）")
         }
         guard let re = try? NSRegularExpression(pattern: #"(?:gpu|tpu|cpu|m-s)-[a-zA-Z0-9_-]+"#) else {
             return ([], "")
@@ -360,7 +405,7 @@ struct PopoverView: View {
     @ObservedObject var state: AppState
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             header
             connectCard
             providersCard
@@ -368,14 +413,13 @@ struct PopoverView: View {
             footer
         }
         .padding(14)
-        .frame(width: 360)
+        .frame(width: 364)
     }
 
     private var header: some View {
         HStack(spacing: 8) {
             Image(systemName: "cpu")
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.primary)
             Text("Colab LLM")
                 .font(.system(size: 14, weight: .semibold))
 
@@ -396,19 +440,28 @@ struct PopoverView: View {
             Button {
                 state.openColabNotebook()
             } label: {
-                Image(systemName: "arrow.up.right.square")
-                    .font(.system(size: 13))
+                HStack(spacing: 3) {
+                    Text("打开 Colab")
+                        .font(.system(size: 11, weight: .medium))
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
             }
-            .buttonStyle(.borderless)
-            .help("打开 Colab 启动器")
+            .buttonStyle(.bordered)
+            .controlSize(.small)
 
             Button {
                 Task { await state.refreshAll() }
             } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 13))
-                    .rotationEffect(.degrees(state.isRefreshing ? 360 : 0))
-                    .animation(state.isRefreshing ? .linear(duration: 0.8).repeatForever(autoreverses: false) : .default, value: state.isRefreshing)
+                if state.isRefreshing {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 14, height: 14)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12.5))
+                        .frame(width: 14, height: 14)
+                }
             }
             .buttonStyle(.borderless)
             .disabled(state.isRefreshing)
@@ -419,7 +472,7 @@ struct PopoverView: View {
     private var connectCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                TextField("粘贴 Colab 接入命令，或 URL + Key", text: $state.inputText)
+                TextField("粘贴 Colab 卡片命令、URL 与 Key", text: $state.inputText)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
                     .disabled(state.isConnecting)
@@ -453,7 +506,7 @@ struct PopoverView: View {
             if let p = state.parsed {
                 HStack(spacing: 6) {
                     Text(p.displayName)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(Color.accentColor.opacity(0.15)))
@@ -483,7 +536,7 @@ struct PopoverView: View {
                             .controlSize(.small)
                             .scaleEffect(0.75)
                     }
-                    Text(state.isConnecting ? "接入并同步中…" : "接入并同步 Magpie / Codex")
+                    Text(connectButtonTitle)
                         .font(.system(size: 12, weight: .medium))
                 }
                 .frame(maxWidth: .infinity)
@@ -493,19 +546,36 @@ struct PopoverView: View {
             .disabled(state.parsed == nil || state.isConnecting)
 
             if !state.statusMessage.isEmpty {
-                Text(state.statusMessage)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(state.statusIsError ? Color.red : Color.green)
-                    .lineLimit(3)
-                    .textSelection(.enabled)
+                HStack(alignment: .center, spacing: 8) {
+                    Text(state.statusMessage)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(state.statusIsError ? Color.red : Color.green)
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                    if state.needsCodexRestart {
+                        Spacer(minLength: 4)
+                        Button("重启 Codex") {
+                            Task { await state.restartCodex() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
             }
         }
-        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
         .background(cardBackground)
     }
 
+    private var connectButtonTitle: String {
+        if state.isConnecting { return "接入并同步中…" }
+        if let p = state.parsed { return "一键接入 \(p.displayName)" }
+        return "一键接入"
+    }
+
     private var providersCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             Text("当前模型")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -519,7 +589,7 @@ struct PopoverView: View {
                         .font(.system(size: 12, weight: .medium))
                     Text(row.variantLabel)
                         .font(.system(size: 10.5))
-                        .padding(.horizontal, 5)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
                         .background(Capsule().fill(Color.primary.opacity(0.07)))
                         .foregroundStyle(.secondary)
@@ -530,23 +600,27 @@ struct PopoverView: View {
                     Button {
                         state.openWebUI(for: row)
                     } label: {
-                        Image(systemName: "safari")
-                            .font(.system(size: 12))
-                            .foregroundStyle(row.online ? .primary : .tertiary)
+                        HStack(spacing: 3) {
+                            Text("WebUI")
+                                .font(.system(size: 10.5))
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 8.5))
+                        }
+                        .foregroundStyle(row.online ? .primary : .tertiary)
                     }
                     .buttonStyle(.borderless)
-                    .disabled(row.baseURL.isEmpty)
-                    .help("打开 WebUI")
+                    .disabled(!row.online)
+                    .help(row.online ? "打开模型 WebUI" : "当前未在线")
                 }
-                .padding(.vertical, 2)
             }
         }
-        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
         .background(cardBackground)
     }
 
     private var sessionsCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             Text("Colab 云端")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -556,13 +630,14 @@ struct PopoverView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.orange)
             } else if state.sessions.isEmpty {
-                HStack(spacing: 6) {
+                HStack(spacing: 7) {
                     Circle()
                         .fill(Color.secondary.opacity(0.35))
                         .frame(width: 7, height: 7)
                     Text("0 活跃会话（未计费）")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
+                    Spacer()
                 }
             } else {
                 ForEach(state.sessions, id: \.self) { sid in
@@ -589,7 +664,8 @@ struct PopoverView: View {
                 }
             }
         }
-        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
         .background(cardBackground)
     }
 
@@ -613,13 +689,14 @@ struct PopoverView: View {
             .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 2)
+        .padding(.top, 2)
     }
 
     private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 9, style: .continuous)
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
             .fill(Color.primary.opacity(0.045))
             .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
             )
     }
@@ -678,6 +755,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         btn.image = img
         btn.imagePosition = activeCount > 0 ? .imageLeading : .imageOnly
         btn.title = activeCount > 0 ? " \(activeCount)" : ""
+        btn.toolTip = activeCount > 0 ? "Colab LLM · \(activeCount) 个活跃会话" : "Colab LLM · 空闲"
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
