@@ -125,6 +125,18 @@ def gpu_summary() -> str:
     return f"{name} ({float(vram) / 1024:.0f} GiB) · RAM {ram:.0f} GiB"
 
 
+def vram_used_bytes() -> int:
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=3,
+        ).strip().splitlines()[0]
+        return int(float(out) * 1024 * 1024)
+    except Exception:
+        return 0
+
+
 def probe_server(base_url: str, api_key: str, timeout: float = 5.0):
     try:
         headers = {"Authorization": f"Bearer {api_key}"}
@@ -296,30 +308,40 @@ def start_server(bin_path: Path, shard1: Path, lora, mmproj, api_key: str):
         *(["--lora", str(lora)] if lora else []),
         *(["--mmproj", str(mmproj)] if mmproj else []),
     ]
+    vram_base = vram_used_bytes()
+    vram_total = sum(s for _, s in SPEC["shards"]) + (SPEC["mmproj"][1] if VISION else 0) + MAX_CONTEXT * 10_880 + 2 * GIB
     env_str = f"LD_LIBRARY_PATH={shlex.quote(str(LLAMA_DIR))}:/usr/lib64-nvidia:${{LD_LIBRARY_PATH:-}}"
     tmux_start("qwen4", f"{env_str} {shlex.join(cmd)} > {shlex.quote(str(LOG_FILE))} 2>&1")
 
     t0 = time.time()
+    ready = False
+    with tqdm(total=vram_total, unit="B", unit_scale=True, unit_divisor=1024, desc=pad(f"⚙ 加载显存 {MAX_CONTEXT // 1024}K", 15)) as bar:
+        while time.time() - t0 < 360:
+            if probe_server(f"http://127.0.0.1:{PORT}", api_key, timeout=2.0):
+                bar.update(max(0, vram_total - bar.n))
+                ready = True
+                break
+            if not tmux_alive("qwen4"):
+                raise RuntimeError("\n".join(LOG_FILE.read_text(errors="replace").splitlines()[-35:]))
+            cur = min(vram_total - 1, max(0, vram_used_bytes() - vram_base))
+            if cur > bar.n:
+                bar.update(cur - bar.n)
+            time.sleep(1.0)
+    if not ready:
+        raise TimeoutError("加载超时")
+
     set_status = make_status()
-    while time.time() - t0 < 360:
-        if probe_server(f"http://127.0.0.1:{PORT}", api_key, timeout=2.0):
-            set_status(f"⚡ 预热推理缓存 · {time.time() - t0:.0f}s")
-            try:
-                wreq = urllib.request.Request(
-                    f"http://127.0.0.1:{PORT}/v1/chat/completions",
-                    data=json.dumps({"model": MODEL_ID, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}).encode(),
-                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                )
-                urllib.request.urlopen(wreq, timeout=180).read()
-            except Exception:
-                pass
-            set_status(f"✓ 推理引擎就绪 ({time.time() - t0:.0f}s)", final=True)
-            return
-        if not tmux_alive("qwen4"):
-            raise RuntimeError("\n".join(LOG_FILE.read_text(errors="replace").splitlines()[-35:]))
-        set_status(f"⚙ 加载 Q8_0 权重 ({MAX_CONTEXT // 1024}K) · {time.time() - t0:.0f}s")
-        time.sleep(2.0)
-    raise TimeoutError("加载超时")
+    set_status(f"⚡ 预热推理缓存 · {time.time() - t0:.0f}s")
+    try:
+        wreq = urllib.request.Request(
+            f"http://127.0.0.1:{PORT}/v1/chat/completions",
+            data=json.dumps({"model": MODEL_ID, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}).encode(),
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        )
+        urllib.request.urlopen(wreq, timeout=180).read()
+    except Exception:
+        pass
+    set_status(f"✓ 推理引擎就绪 ({time.time() - t0:.0f}s)", final=True)
 
 
 def ensure_tunnel(api_key: str) -> str:
