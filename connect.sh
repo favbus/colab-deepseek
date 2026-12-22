@@ -79,8 +79,9 @@ p, slug = Path(sys.argv[1]), sys.argv[2]
 if p.exists():
     d = json.loads(p.read_text())
     for m in d.get("models", []):
-        if m.get("slug") == slug and m.get("default_reasoning_level") != "high":
+        if m.get("slug") == slug:
             m["default_reasoning_level"] = "high"
+            m["supported_reasoning_levels"] = [x for x in m.get("supported_reasoning_levels", []) if x.get("effort") in ("none", "low", "high", "max")]
             p.write_text(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
 PY
 
