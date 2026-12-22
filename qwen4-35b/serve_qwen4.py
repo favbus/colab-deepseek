@@ -417,7 +417,7 @@ def ensure_tunnel(api_key: str) -> str:
                     break
             time.sleep(1)
 
-        if url and registered:
+        if url and not rate_limited:
             wait_dns(url.split("://", 1)[1], timeout=30)
             time.sleep(2)
             for _ in range(15):
