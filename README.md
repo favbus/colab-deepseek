@@ -7,15 +7,12 @@ Google Colab A100-80GB 高 RAM 全本地部署 DeepSeek-V4.1-Flash-1214（支持
 
 ## 用法
 
-Colab 连上 A100 高 RAM 后直接运行（默认无审查版，自动拉最新版并显示蓝色图形进度条）：
+直接点开云端 Notebook（连上 A100 高 RAM 后下拉选版本，点 ▶️ 即可）：
+https://colab.research.google.com/github/favbus/colab-deepseek/blob/main/deepseek.ipynb
+
+或任意 Colab 单元格直接运行：
 ```python
 !curl -fsSL https://raw.githubusercontent.com/favbus/colab-deepseek/main/serve_deepseek.py -o /content/serve_deepseek.py
-%run /content/serve_deepseek.py
-```
-切官方原版或改上下文（共用同一个 Engram 查表）：
-```python
-%env VARIANT=official
-%env MAX_CONTEXT=524288
 %run /content/serve_deepseek.py
 ```
 
