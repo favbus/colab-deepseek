@@ -1,4 +1,4 @@
-# qwen4
+# qwen4-35b
 
 Google Colab A100-80GB 高 RAM 满血全显存部署 **Qwen4-35B-A3B**（支持无审查版 `uncensored` / 官方原版 `official`，`Q8_0` 55.9 GiB 全进显存 + `512K` 上下文 + `Vision`，实测 ~105 tok/s），一键接入 Magpie / Codex。
 
@@ -9,11 +9,11 @@ Google Colab A100-80GB 高 RAM 满血全显存部署 **Qwen4-35B-A3B**（支持�
 ## 用法
 
 直接点开云端 Notebook（连上 A100 高 RAM 后下拉选版本，点 ▶️ 即可）：
-https://colab.research.google.com/github/favbus/colab-llm/blob/main/qwen4/qwen4.ipynb
+https://colab.research.google.com/github/favbus/colab-llm/blob/main/qwen4-35b/qwen4-35b.ipynb
 
 或任意 Colab 单元格运行：
 ```python
-!curl -fsSL https://raw.githubusercontent.com/favbus/colab-llm/main/qwen4/serve_qwen4.py -o /content/serve_qwen4.py
+!curl -fsSL https://raw.githubusercontent.com/favbus/colab-llm/main/qwen4-35b/serve_qwen4.py -o /content/serve_qwen4.py
 %run /content/serve_qwen4.py
 ```
 

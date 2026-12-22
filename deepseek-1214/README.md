@@ -1,4 +1,4 @@
-# colab-deepseek
+# deepseek-1214
 
 Google Colab A100-80GB 高 RAM 全本地部署 DeepSeek-V4.1-Flash-1214（支持无审查版 / 官方原版，763B，`IQ2_XXS` + `IQ4_NL` Engram + `DSpark` + `Vision` + `512K`），一键接入 Magpie / Codex。
 
@@ -8,11 +8,11 @@ Google Colab A100-80GB 高 RAM 全本地部署 DeepSeek-V4.1-Flash-1214（支持
 ## 用法
 
 直接点开云端 Notebook（连上 A100 高 RAM 后下拉选版本，点 ▶️ 即可）：
-https://colab.research.google.com/github/favbus/colab-llm/blob/main/deepseek/deepseek.ipynb
+https://colab.research.google.com/github/favbus/colab-llm/blob/main/deepseek-1214/deepseek-1214.ipynb
 
 或任意 Colab 单元格直接运行：
 ```python
-!curl -fsSL https://raw.githubusercontent.com/favbus/colab-llm/main/deepseek/serve_deepseek.py -o /content/serve_deepseek.py
+!curl -fsSL https://raw.githubusercontent.com/favbus/colab-llm/main/deepseek-1214/serve_deepseek.py -o /content/serve_deepseek.py
 %run /content/serve_deepseek.py
 ```
 
