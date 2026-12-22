@@ -43,7 +43,7 @@ NINFER_DIR = Path("/content/ninfer")
 KEY_FILE = Path("/content/.ds_api_key")
 LOG_FILE = Path("/content/deepseek_server.log")
 TUNNEL_LOG = Path("/content/ds_tunnel.log")
-WEIGHT_RE = re.compile(r"loading weights\s+([\d.]+)%(?:.*?\|\s*([\d.]+\s*\w+/s))?")
+WEIGHT_RE = re.compile(r"loading weights\s+([\d.]+)%")
 
 PORT = int(os.environ.get("DS_PORT", "18082"))
 _ctx_raw = os.environ.get("MAX_CONTEXT", "524288").strip().lower()
@@ -151,7 +151,7 @@ def install_ninfer() -> Path:
     NINFER_DIR.mkdir(parents=True, exist_ok=True)
     zst = Path("/content/.ds_ninfer.tar.zst")
 
-    with tqdm(total=sum(a["size"] for a in parts), unit="B", unit_scale=True, unit_divisor=1024, desc=pad("⬇ 引擎 NInfer", 16)) as bar:
+    with tqdm(total=sum(a["size"] for a in parts), unit="B", unit_scale=True, unit_divisor=1024, desc=pad("⬇ 引擎 NInfer", 15)) as bar:
         with zst.open("wb") as out:
             for a in parts:
                 req = urllib.request.Request(a["browser_download_url"], headers={"User-Agent": "colab-deepseek"})
@@ -226,7 +226,7 @@ def download_file(repo: str, filename: str, target_dir: Path, size: int, desc: s
     try:
         with dl_log.open("wb") as log_f:
             proc = subprocess.Popen([sys.executable, "-c", code], env=env, stdout=log_f, stderr=subprocess.STDOUT)
-            with tqdm(total=size, unit="B", unit_scale=True, unit_divisor=1024, desc=pad(f"⬇ {desc}", 16)) as bar:
+            with tqdm(total=size, unit="B", unit_scale=True, unit_divisor=1024, desc=pad(f"⬇ {desc}", 15)) as bar:
                 while proc.poll() is None:
                     time.sleep(1.0)
                     cur = min(active_bytes(target_dir, final_path, start_ts), size)
@@ -279,7 +279,7 @@ def start_server(bin_path: Path, model_path: Path, engram_path: Path, api_key: s
     tmux_start("deepseek", f"cd {shlex.quote(str(NINFER_DIR))} && {shlex.join(cmd)} > {shlex.quote(str(LOG_FILE))} 2>&1")
 
     t0 = time.time()
-    with tqdm(total=MODEL_BYTES, unit="B", unit_scale=True, unit_divisor=1024, desc=pad(f"⚙ 权重 {MAX_CONTEXT // 1024}K", 16)) as bar:
+    with tqdm(total=MODEL_BYTES, unit="B", unit_scale=True, unit_divisor=1024, desc=pad(f"⚙ 加载权重 {MAX_CONTEXT // 1024}K", 15)) as bar:
         while time.time() - t0 < 720:
             if probe_models(f"http://127.0.0.1:{PORT}", api_key, timeout=2.0):
                 bar.update(max(0, MODEL_BYTES - bar.n))
@@ -290,12 +290,9 @@ def start_server(bin_path: Path, model_path: Path, engram_path: Path, api_key: s
             if LOG_FILE.exists():
                 txt = LOG_FILE.read_text(errors="replace")
                 if matches := WEIGHT_RE.findall(txt):
-                    pct, speed = matches[-1]
-                    cur = min(MODEL_BYTES, int(MODEL_BYTES * float(pct) / 100.0))
+                    cur = min(MODEL_BYTES, int(MODEL_BYTES * float(matches[-1]) / 100.0))
                     if cur > bar.n:
                         bar.update(cur - bar.n)
-                    if speed:
-                        bar.set_postfix_str(speed, refresh=False)
                 if "weights ready" in txt:
                     bar.update(max(0, MODEL_BYTES - bar.n))
                     break
@@ -382,7 +379,7 @@ def print_card(url: str, api_key: str):
         )
         display(HTML(
             '<div style="margin-top:10px;padding:14px 18px;border:1px solid rgba(128,128,128,.35);'
-            'border-radius:10px;font-family:ui-sans-serif,-apple-system,sans-serif;max-width:780px;line-height:1.5">'
+            'border-radius:10px;font-family:ui-sans-serif,-apple-system,sans-serif;max-width:880px;line-height:1.5">'
             '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:10px;'
             'margin-bottom:8px;border-bottom:1px solid rgba(128,128,128,.22)">'
             f'<strong style="font-size:15px">{e(MODEL_TITLE)}</strong>'
