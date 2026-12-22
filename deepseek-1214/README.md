@@ -7,8 +7,8 @@ Google Colab A100-80GB 高 RAM 全本地部署 DeepSeek-V4.1-Flash-1214（支持
 
 ## 用法
 
-直接点开云端 Notebook（连上 A100 高 RAM 后下拉选版本，点 ▶️ 即可）：
-https://colab.research.google.com/github/favbus/colab-llm/blob/main/deepseek-1214/deepseek-1214.ipynb
+直接点开统一云端 Notebook（连上 A100 高 RAM 后选 `MODEL = deepseek-1214` 与版本，点 ▶️ 即可）：
+https://colab.research.google.com/github/favbus/colab-llm/blob/main/colab-llm.ipynb
 
 或任意 Colab 单元格直接运行：
 ```python
