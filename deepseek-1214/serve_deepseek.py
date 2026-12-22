@@ -118,6 +118,36 @@ def gpu_summary() -> str:
     return f"{name} ({float(vram) / 1024:.0f} GiB) · RAM {ram:.0f} GiB"
 
 
+def vram_used_bytes() -> int:
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=3,
+        ).strip().splitlines()[0]
+        return int(float(out) * 1024 * 1024)
+    except Exception:
+        return 0
+
+
+def wait_dns(host: str, timeout: int = 30) -> bool:
+    req = urllib.request.Request(
+        f"https://cloudflare-dns.com/dns-query?name={host}&type=A",
+        headers={"Accept": "application/dns-json", "User-Agent": "colab-llm"},
+    )
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                d = json.loads(r.read().decode())
+                if d.get("Status") == 0 and d.get("Answer"):
+                    return True
+        except Exception:
+            pass
+        time.sleep(2)
+    return False
+
+
 def probe_models(base_url: str, api_key: str, timeout: float = 5.0):
     try:
         req = urllib.request.Request(f"{base_url.rstrip('/')}/v1/models", headers={"Authorization": f"Bearer {api_key}"})
@@ -199,13 +229,16 @@ def download_file(repo: str, filename: str, target_dir: Path, size: int, desc: s
 
     if final_path.exists():
         final_path.unlink()
+    root = target_dir.parent
+    if shutil.disk_usage(target_dir).free < size + 4 * GIB:
+        for old_dir in root.glob("qwen4_*"):
+            shutil.rmtree(old_dir, ignore_errors=True)
     if shutil.disk_usage(target_dir).free < size + 4 * GIB:
         subprocess.run(["tmux", "kill-session", "-t", "deepseek"], stderr=subprocess.DEVNULL)
         time.sleep(1)
         for old in target_dir.glob("*.ninfer"):
             old.unlink(missing_ok=True)
 
-    root = target_dir.parent
     hf_cache, tmp_dir, dl_log = root / ".ds_hf_cache", root / ".ds_tmp", root / f".ds_{target_dir.name}.log"
     hf_cache.mkdir(parents=True, exist_ok=True)
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -276,6 +309,12 @@ def start_server(bin_path: Path, model_path: Path, engram_path: Path, api_key: s
         "--api-key", api_key,
         *(["--vision"] if VISION else []),
     ]
+    if tmux_alive("deepseek"):
+        subprocess.run(["tmux", "kill-session", "-t", "deepseek"], stderr=subprocess.DEVNULL)
+        for _ in range(10):
+            if vram_used_bytes() < 4 * GIB:
+                break
+            time.sleep(1.0)
     tmux_start("deepseek", f"cd {shlex.quote(str(NINFER_DIR))} && {shlex.join(cmd)} > {shlex.quote(str(LOG_FILE))} 2>&1")
 
     t0 = time.time()
@@ -331,10 +370,11 @@ def ensure_tunnel(api_key: str) -> str:
     set_status = make_status()
     for attempt in range(1, 4):
         TUNNEL_LOG.unlink(missing_ok=True)
-        tmux_start("ds_tunnel", f"{cf} tunnel --url http://127.0.0.1:{PORT} --no-autoupdate > {TUNNEL_LOG} 2>&1")
+        tmux_start("ds_tunnel", f"{cf} tunnel --url http://127.0.0.1:{PORT} --protocol http2 --no-autoupdate > {TUNNEL_LOG} 2>&1")
         set_status(f"⚡ 建立公网隧道（{attempt}/3）...")
         url = None
         registered = False
+        rate_limited = False
         for _ in range(30):
             if TUNNEL_LOG.exists():
                 txt = TUNNEL_LOG.read_text(errors="replace")
@@ -345,17 +385,19 @@ def ensure_tunnel(api_key: str) -> str:
                 if url and registered:
                     break
                 if "status 429" in txt or "provisioning failed" in txt:
+                    rate_limited = True
                     break
             time.sleep(1)
 
-        if url:
-            time.sleep(5)
+        if url and registered:
+            wait_dns(url.split("://", 1)[1], timeout=30)
+            time.sleep(2)
             for _ in range(15):
                 if probe_models(url, api_key, timeout=6.0):
                     set_status(f"✓ 公网隧道就绪 {url}", final=True)
                     return url
                 time.sleep(3)
-        time.sleep(4)
+        time.sleep(12 if rate_limited else 4)
     set_status("⚠ 隧道暂限流，重跑即可秒复用已加载服务重试", final=True)
     return ""
 
@@ -373,7 +415,7 @@ def print_card(url: str, api_key: str):
                 [
                     ("WebUI", f'<a href="{e(url)}" target="_blank">{e(url)}</a>'),
                     ("API Base", f"<code>{e(url)}/v1</code>"),
-                    ("本地接入", f"<code>./connect.sh {e(url)}/v1 {e(api_key)}</code>"),
+                    ("本地接入", f"<code>./deepseek-1214/connect.sh {e(url)}/v1 {e(api_key)}</code>"),
                 ]
                 if url
                 else [("Local", f"<code>http://127.0.0.1:{PORT}/v1</code>")]
@@ -405,7 +447,7 @@ def print_card(url: str, api_key: str):
             [
                 f"WebUI    : {url}",
                 f"API Base : {url}/v1",
-                f"本地接入 : ./connect.sh {url}/v1 {api_key}",
+                f"本地接入 : ./deepseek-1214/connect.sh {url}/v1 {api_key}",
             ]
             if url
             else [f"Local    : http://127.0.0.1:{PORT}/v1"]

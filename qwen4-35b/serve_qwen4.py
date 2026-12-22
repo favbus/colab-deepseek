@@ -137,6 +137,24 @@ def vram_used_bytes() -> int:
         return 0
 
 
+def wait_dns(host: str, timeout: int = 30) -> bool:
+    req = urllib.request.Request(
+        f"https://cloudflare-dns.com/dns-query?name={host}&type=A",
+        headers={"Accept": "application/dns-json", "User-Agent": "colab-llm"},
+    )
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                d = json.loads(r.read().decode())
+                if d.get("Status") == 0 and d.get("Answer"):
+                    return True
+        except Exception:
+            pass
+        time.sleep(2)
+    return False
+
+
 def probe_server(base_url: str, api_key: str, timeout: float = 5.0):
     try:
         headers = {"Authorization": f"Bearer {api_key}"}
@@ -224,8 +242,17 @@ def download_file(repo: str, rev: str, filename: str, target_dir: Path, size: in
 
     if final_path.exists():
         final_path.unlink()
-
     root = target_dir.parent
+    if shutil.disk_usage(target_dir).free < size + 4 * GIB:
+        for d in ("ds_model", "ds_engram"):
+            shutil.rmtree(root / d, ignore_errors=True)
+    if shutil.disk_usage(target_dir).free < size + 4 * GIB:
+        subprocess.run(["tmux", "kill-session", "-t", "qwen4"], stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        for old_dir in root.glob("qwen4_*"):
+            if old_dir != target_dir:
+                shutil.rmtree(old_dir, ignore_errors=True)
+
     hf_cache, tmp_dir, dl_log = root / ".q4_hf_cache", root / ".q4_tmp", root / f".q4_{Path(filename).name}.log"
     hf_cache.mkdir(parents=True, exist_ok=True)
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -371,10 +398,11 @@ def ensure_tunnel(api_key: str) -> str:
     set_status = make_status()
     for attempt in range(1, 4):
         TUNNEL_LOG.unlink(missing_ok=True)
-        tmux_start("qwen4_tunnel", f"{cf} tunnel --url http://127.0.0.1:{PORT} --no-autoupdate > {TUNNEL_LOG} 2>&1")
+        tmux_start("qwen4_tunnel", f"{cf} tunnel --url http://127.0.0.1:{PORT} --protocol http2 --no-autoupdate > {TUNNEL_LOG} 2>&1")
         set_status(f"⚡ 建立公网隧道（{attempt}/3）...")
         url = None
         registered = False
+        rate_limited = False
         for _ in range(30):
             if TUNNEL_LOG.exists():
                 txt = TUNNEL_LOG.read_text(errors="replace")
@@ -385,17 +413,19 @@ def ensure_tunnel(api_key: str) -> str:
                 if url and registered:
                     break
                 if "status 429" in txt or "provisioning failed" in txt:
+                    rate_limited = True
                     break
             time.sleep(1)
 
-        if url:
-            time.sleep(5)
+        if url and registered:
+            wait_dns(url.split("://", 1)[1], timeout=30)
+            time.sleep(2)
             for _ in range(15):
                 if probe_server(url, api_key, timeout=6.0):
                     set_status(f"✓ 公网隧道就绪 {url}", final=True)
                     return url
                 time.sleep(3)
-        time.sleep(4)
+        time.sleep(12 if rate_limited else 4)
     set_status("⚠ 隧道暂限流，重跑即可秒复用已加载服务重试", final=True)
     return ""
 
@@ -413,7 +443,7 @@ def print_card(url: str, api_key: str):
                 [
                     ("WebUI", f'<a href="{e(url)}" target="_blank">{e(url)}</a>'),
                     ("API Base", f"<code>{e(url)}/v1</code>"),
-                    ("本地接入", f"<code>./connect.sh {e(url)}/v1 {e(api_key)}</code>"),
+                    ("本地接入", f"<code>./qwen4-35b/connect.sh {e(url)}/v1 {e(api_key)}</code>"),
                 ]
                 if url
                 else [("Local", f"<code>http://127.0.0.1:{PORT}/v1</code>")]
@@ -445,7 +475,7 @@ def print_card(url: str, api_key: str):
             [
                 f"WebUI    : {url}",
                 f"API Base : {url}/v1",
-                f"本地接入 : ./connect.sh {url}/v1 {api_key}",
+                f"本地接入 : ./qwen4-35b/connect.sh {url}/v1 {api_key}",
             ]
             if url
             else [f"Local    : http://127.0.0.1:{PORT}/v1"]
