@@ -70,9 +70,8 @@ done <<< "$WINDOWS"
 PAIRS+=("${MODEL_ID}=${CTX}")
 "$MAGPIE" model window codex "${PAIRS[@]}"
 
-"$MAGPIE" sync
-
-python3 - "$CODEX_MODELS_JSON" <<'PY'
+clean_codex_catalog() {
+    python3 - "$CODEX_MODELS_JSON" <<'PY'
 import json, sys
 from pathlib import Path
 p = Path(sys.argv[1])
@@ -85,7 +84,14 @@ if p.exists():
             if slug.startswith(pref):
                 m["default_reasoning_level"] = "high"
                 m["supported_reasoning_levels"] = [x for x in m.get("supported_reasoning_levels", []) if x.get("effort") in allowed]
-    p.write_text(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
+    tmp.replace(p)
 PY
+}
+
+clean_codex_catalog
+"$MAGPIE" sync
+clean_codex_catalog
 
 "$MAGPIE" provider test "$PROVIDER_ID" --as codex "$MODEL_ID"
