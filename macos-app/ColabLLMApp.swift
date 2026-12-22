@@ -695,10 +695,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
 @main
 struct ColabLLMMain {
+    @MainActor static let delegate = AppDelegate()
+
     @MainActor
     static func main() {
         let app = NSApplication.shared
-        let delegate = AppDelegate()
         app.delegate = delegate
         app.run()
     }
