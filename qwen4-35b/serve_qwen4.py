@@ -308,6 +308,12 @@ def start_server(bin_path: Path, shard1: Path, lora, mmproj, api_key: str):
         *(["--lora", str(lora)] if lora else []),
         *(["--mmproj", str(mmproj)] if mmproj else []),
     ]
+    if tmux_alive("qwen4"):
+        subprocess.run(["tmux", "kill-session", "-t", "qwen4"], stderr=subprocess.DEVNULL)
+        for _ in range(10):
+            if vram_used_bytes() < 4 * GIB:
+                break
+            time.sleep(1.0)
     vram_base = vram_used_bytes()
     vram_total = sum(s for _, s in SPEC["shards"]) + (SPEC["mmproj"][1] if VISION else 0) + MAX_CONTEXT * 10_880 + 2 * GIB
     env_str = f"LD_LIBRARY_PATH={shlex.quote(str(LLAMA_DIR))}:/usr/lib64-nvidia:${{LD_LIBRARY_PATH:-}}"
