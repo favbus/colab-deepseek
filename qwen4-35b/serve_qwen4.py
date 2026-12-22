@@ -218,7 +218,8 @@ def download_file(repo: str, rev: str, filename: str, target_dir: Path, size: in
     target_dir.mkdir(parents=True, exist_ok=True)
     final_path = target_dir / filename
     if file_ready(final_path, size):
-        print(f"✓ 复用 {desc} ({size / GIB:.2f} GiB)", flush=True)
+        sz = f"{size / GIB:.2f} GiB" if size >= GIB else f"{size / (1024 ** 2):.1f} MiB"
+        print(f"✓ 复用 {desc} ({sz})", flush=True)
         return final_path
 
     if final_path.exists():
@@ -353,9 +354,11 @@ def start_server(bin_path: Path, shard1: Path, lora, mmproj, api_key: str):
 def ensure_tunnel(api_key: str) -> str:
     if tmux_alive("qwen4_tunnel") and TUNNEL_LOG.exists():
         if m := re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", TUNNEL_LOG.read_text(errors="replace")):
-            if probe_server(m.group(0), api_key, timeout=6.0):
-                print(f"✓ 复用公网隧道 {m.group(0)}", flush=True)
-                return m.group(0)
+            for _ in range(3):
+                if probe_server(m.group(0), api_key, timeout=6.0):
+                    print(f"✓ 复用公网隧道 {m.group(0)}", flush=True)
+                    return m.group(0)
+                time.sleep(2)
 
     cf = Path("/usr/local/bin/cloudflared")
     if not cf.exists():
@@ -371,22 +374,27 @@ def ensure_tunnel(api_key: str) -> str:
         tmux_start("qwen4_tunnel", f"{cf} tunnel --url http://127.0.0.1:{PORT} --no-autoupdate > {TUNNEL_LOG} 2>&1")
         set_status(f"⚡ 建立公网隧道（{attempt}/3）...")
         url = None
-        for _ in range(25):
+        registered = False
+        for _ in range(30):
             if TUNNEL_LOG.exists():
                 txt = TUNNEL_LOG.read_text(errors="replace")
-                if m := re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", txt):
+                if not url and (m := re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", txt)):
                     url = m.group(0)
+                if "Registered tunnel connection" in txt:
+                    registered = True
+                if url and registered:
                     break
                 if "status 429" in txt or "provisioning failed" in txt:
                     break
             time.sleep(1)
 
         if url:
-            for _ in range(10):
-                if probe_server(url, api_key, timeout=5.0):
+            time.sleep(5)
+            for _ in range(15):
+                if probe_server(url, api_key, timeout=6.0):
                     set_status(f"✓ 公网隧道就绪 {url}", final=True)
                     return url
-                time.sleep(2)
+                time.sleep(3)
         time.sleep(4)
     set_status("⚠ 隧道暂限流，重跑即可秒复用已加载服务重试", final=True)
     return ""
