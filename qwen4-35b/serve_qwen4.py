@@ -53,7 +53,7 @@ LOG_FILE = Path("/content/qwen4_server.log")
 TUNNEL_LOG = Path("/content/qwen4_tunnel.log")
 
 PORT = int(os.environ.get("QWEN4_PORT", "18080"))
-_ctx_raw = os.environ.get("MAX_CONTEXT", "524288").strip().lower()
+_ctx_raw = os.environ.get("MAX_CONTEXT", "262144").strip().lower()
 MAX_CONTEXT = int(float(_ctx_raw[:-1]) * (1048576 if _ctx_raw.endswith("m") else 1024)) if _ctx_raw[-1:] in ("k", "m") else int(_ctx_raw)
 VISION = os.environ.get("ENABLE_VISION", "1") != "0"
 RELOAD = os.environ.get("RELOAD", "0") == "1"

@@ -1,9 +1,9 @@
 # qwen4-35b
 
-Google Colab A100-80GB 高 RAM 满血全显存部署 **Qwen4-35B-A3B**（支持无审查版 `uncensored` / 官方原版 `official`，`Q8_0` 55.9 GiB 全进显存 + `512K` 上下文 + `Vision`，实测 ~105 tok/s），一键接入 Magpie / Codex。
+Google Colab A100-80GB 高 RAM 满血全显存部署 **Qwen4-35B-A3B**（支持无审查版 `uncensored` / 官方原版 `official`，`Q8_0` 55.9 GiB 全进显存 + `256K` 上下文 + `Vision`，实测 ~105 tok/s），一键接入 Magpie / Codex。
 
 - 磁盘：单版 `56.7 GiB`（全放 `/mnt/local-scratch`，两版可同盘共存）
-- 显存：`Q8_0` 55.9 GiB + `512K` Q8_0 KV 5.3 GiB + 视觉 0.8 GiB ≈ `65 / 80 GiB`
+- 显存：`Q8_0` 55.9 GiB + `256K` Q8_0 KV 2.7 GiB + 视觉 0.8 GiB ≈ `62 / 80 GiB`
 - 思考档位：对齐 Qwen4 原生 3 档 `low / high（默认） / xhigh`
 
 ## 用法

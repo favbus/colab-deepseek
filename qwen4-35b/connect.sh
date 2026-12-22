@@ -48,7 +48,7 @@ META="$(HTTPS_PROXY="$PROXY" curl -fsS --max-time 15 -H "Authorization: Bearer $
 import json, sys
 p = json.load(sys.stdin)
 mid = p.get("model_alias") or "qwen4-35b-uncensored"
-ctx = int((p.get("default_generation_settings") or {}).get("n_ctx") or 524288)
+ctx = int((p.get("default_generation_settings") or {}).get("n_ctx") or 262144)
 vis = "on" if (p.get("modalities") or {}).get("vision") else "off"
 print(mid, ctx, vis)
 ')"
