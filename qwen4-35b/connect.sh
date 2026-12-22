@@ -76,17 +76,20 @@ PAIRS+=("${MODEL_ID}=${CTX}")
 
 "$MAGPIE" sync
 
-python3 - "$CODEX_MODELS_JSON" "$FULL_MODEL" <<'PY'
+python3 - "$CODEX_MODELS_JSON" <<'PY'
 import json, sys
 from pathlib import Path
-p, slug = Path(sys.argv[1]), sys.argv[2]
+p = Path(sys.argv[1])
+rules = {"colab-deepseek/": ("none", "low", "high", "max"), "colab-qwen4/": ("low", "high", "xhigh")}
 if p.exists():
     d = json.loads(p.read_text())
     for m in d.get("models", []):
-        if m.get("slug") == slug:
-            m["default_reasoning_level"] = "high"
-            m["supported_reasoning_levels"] = [x for x in m.get("supported_reasoning_levels", []) if x.get("effort") in ("low", "high", "xhigh")]
-            p.write_text(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
+        slug = m.get("slug", "")
+        for pref, allowed in rules.items():
+            if slug.startswith(pref):
+                m["default_reasoning_level"] = "high"
+                m["supported_reasoning_levels"] = [x for x in m.get("supported_reasoning_levels", []) if x.get("effort") in allowed]
+    p.write_text(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
 PY
 
 "$MAGPIE" provider test "$PROVIDER_ID" --as codex "$MODEL_ID"
