@@ -141,6 +141,7 @@ final class AppState: ObservableObject {
     @Published var isConnecting: Bool = false
     @Published var isRefreshing: Bool = false
     @Published var isStopping: Bool = false
+    @Published var copiedColabLink: Bool = false
     @Published var statusMessage: String = ""
     @Published var statusIsError: Bool = false
     @Published var needsCodexRestart: Bool = false
@@ -198,8 +199,15 @@ final class AppState: ObservableObject {
         }
     }
 
-    func openColabNotebook() {
-        NSWorkspace.shared.open(colabURL)
+    func copyColabLink() {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(colabURL.absoluteString, forType: .string)
+        copiedColabLink = true
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            copiedColabLink = false
+        }
     }
 
     func openWebUI(for row: ProviderRow) {
@@ -438,17 +446,19 @@ struct PopoverView: View {
             Spacer()
 
             Button {
-                state.openColabNotebook()
+                state.copyColabLink()
             } label: {
-                HStack(spacing: 3) {
-                    Text("打开 Colab")
+                HStack(spacing: 4) {
+                    Image(systemName: state.copiedColabLink ? "checkmark" : "link")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(state.copiedColabLink ? "已复制" : "Colab 链接")
                         .font(.system(size: 11, weight: .medium))
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 9.5, weight: .semibold))
                 }
+                .foregroundStyle(state.copiedColabLink ? Color.green : Color.primary)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .help("复制云端 Colab 启动器链接")
 
             Button {
                 Task { await state.refreshAll() }
