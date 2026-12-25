@@ -712,15 +712,136 @@ struct PopoverView: View {
     }
 }
 
+final class CodexCatalogGuard: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.favbus.colab-llm.catalog-guard", qos: .utility)
+    private let dirPath: String
+    private let filePath: String
+    private let rules: [(prefix: String, allowed: Set<String>)] = [
+        ("colab-deepseek/", ["none", "low", "high", "max"]),
+        ("colab-qwen4/", ["low", "high", "xhigh"]),
+    ]
+    private var dirSource: DispatchSourceFileSystemObject?
+    private var fileSource: DispatchSourceFileSystemObject?
+    private var pendingWork: DispatchWorkItem?
+    private var lastStamp: (ino: UInt64, size: Int64, sec: Int, nsec: Int)?
+
+    init() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        self.dirPath = "\(home)/.codex"
+        self.filePath = "\(home)/.codex/magpie-desktop-models.json"
+    }
+
+    func start() {
+        queue.async { [weak self] in
+            self?.cleanIfNeeded()
+            self?.watchDirectory()
+            self?.watchFile()
+        }
+    }
+
+    private func fileStamp() -> (ino: UInt64, size: Int64, sec: Int, nsec: Int)? {
+        var st = stat()
+        guard stat(filePath, &st) == 0 else { return nil }
+        return (st.st_ino, st.st_size, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec)
+    }
+
+    private func scheduleClean() {
+        pendingWork?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.cleanIfNeeded()
+            self?.watchFile()
+        }
+        pendingWork = item
+        queue.asyncAfter(deadline: .now() + 0.15, execute: item)
+    }
+
+    private func watchDirectory() {
+        dirSource?.cancel()
+        dirSource = nil
+        let fd = open(dirPath, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename], queue: queue)
+        src.setEventHandler { [weak self] in
+            self?.scheduleClean()
+        }
+        src.setCancelHandler { close(fd) }
+        src.resume()
+        dirSource = src
+    }
+
+    private func watchFile() {
+        fileSource?.cancel()
+        fileSource = nil
+        let fd = open(filePath, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend, .rename, .delete], queue: queue)
+        src.setEventHandler { [weak self] in
+            self?.scheduleClean()
+        }
+        src.setCancelHandler { close(fd) }
+        src.resume()
+        fileSource = src
+    }
+
+    private func cleanIfNeeded() {
+        guard let stamp = fileStamp() else { return }
+        if let last = lastStamp, last == stamp { return }
+        lastStamp = stamp
+
+        guard let data = FileManager.default.contents(atPath: filePath),
+              var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              var models = root["models"] as? [[String: Any]] else { return }
+
+        var changed = false
+        for i in models.indices {
+            guard let slug = models[i]["slug"] as? String else { continue }
+            for rule in rules where slug.hasPrefix(rule.prefix) {
+                if (models[i]["default_reasoning_level"] as? String) != "high" {
+                    models[i]["default_reasoning_level"] = "high"
+                    changed = true
+                }
+                if let levels = models[i]["supported_reasoning_levels"] as? [[String: Any]] {
+                    let filtered = levels.filter {
+                        guard let eff = $0["effort"] as? String else { return false }
+                        return rule.allowed.contains(eff)
+                    }
+                    if filtered.count != levels.count {
+                        models[i]["supported_reasoning_levels"] = filtered
+                        changed = true
+                    }
+                }
+            }
+        }
+        guard changed else { return }
+
+        root["models"] = models
+        guard var out = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .withoutEscapingSlashes]) else { return }
+        out.append(0x0A)
+        let tmpPath = filePath + ".guard.tmp"
+        do {
+            try out.write(to: URL(fileURLWithPath: tmpPath))
+            if Darwin.rename(tmpPath, filePath) == 0 {
+                lastStamp = fileStamp()
+            } else {
+                try? FileManager.default.removeItem(atPath: tmpPath)
+            }
+        } catch {
+            try? FileManager.default.removeItem(atPath: tmpPath)
+        }
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private let state = AppState()
+    private let catalogGuard = CodexCatalogGuard()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         setupEditMenu()
+        catalogGuard.start()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         updateStatusIcon(activeCount: 0)
