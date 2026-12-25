@@ -733,9 +733,9 @@ final class CodexCatalogGuard: @unchecked Sendable {
 
     func start() {
         queue.async { [weak self] in
-            self?.cleanIfNeeded()
             self?.watchDirectory()
             self?.watchFile()
+            self?.cleanIfNeeded()
         }
     }
 
